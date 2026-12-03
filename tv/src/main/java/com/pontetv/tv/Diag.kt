@@ -28,6 +28,8 @@ object Diag {
     /** O bloqueio inteligente pausou o filtro porque a TV atrasou a entrega das teclas (volta sozinho depois de [cooldownMs], com tudo parado). */
     @Volatile var autoOff = false
     @Volatile var autoOffMs = 0
+    /** O que fez o inteligente pausar: "tecla" (chegou atrasada ao serviço) ou "mouse" (aviso antecipado). */
+    @Volatile var autoOffWhy = ""
     @Volatile var autoOffAt = 0L
     @Volatile var autoOffCount = 0
     @Volatile var rearms = 0

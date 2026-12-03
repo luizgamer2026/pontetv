@@ -9,8 +9,8 @@ android {
         applicationId = "com.pontetv.tv"
         minSdk = 28 // BluetoothHidDevice (TV como teclado/mouse) exige Android 9+
         targetSdk = 34
-        versionCode = 18
-        versionName = "2.15"
+        versionCode = 19
+        versionName = "2.16"
     }
     buildTypes {
         release {

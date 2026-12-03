@@ -506,7 +506,7 @@ class TvActivity : Activity(), HidLink.Listener, InputWatcher.Listener {
         val filt = when {
             !Diag.filterEnabled -> "DESLIGADO (F1…F12/Esc também agem na TV; Scroll Lock liga)"
             svc == null -> "serviço de acessibilidade não está rodando (sem bloqueio); tentando religar…"
-            Diag.autoOff -> "PAUSADO ($modeName): a TV atrasou ${Diag.autoOffMs} ms (${ago(Diag.autoOffAt)}); volta sozinho com tudo parado (espera ${Diag.cooldownMs / 1000}s)"
+            Diag.autoOff -> "PAUSADO ($modeName): a TV atrasou ${Diag.autoOffMs} ms [${Diag.autoOffWhy}] (${ago(Diag.autoOffAt)}); volta sozinho com tudo parado (espera ${Diag.cooldownMs / 1000}s)"
             KeyFilterService.filterOn -> "LIGADO ($modeName)"
             else -> "ligando… ($modeName)"
         }
@@ -525,8 +525,8 @@ class TvActivity : Activity(), HidLink.Listener, InputWatcher.Listener {
             "TV — RAM livre: ${if (Diag.availMb >= 0) "${Diag.availMb} MB" else "?"} · pouca memória: ${if (Diag.lowMemory) "SIM" else "não"}" +
             " (avisos do sistema: ${Diag.trimCount}x) · GC que bloqueou o app: ${Diag.gcBlockMs} ms (${Diag.gcBlockCount}x)\n" +
             "Bloqueio de teclas: $filt\n" +
-            "   chegada ao serviço (pior): ${KeyFilterService.entryMaxMs} ms${if (KeyFilterService.entryMaxAt != 0L) " (${ago(KeyFilterService.entryMaxAt)})" else ""}" +
-            " · resposta do serviço: até ${KeyFilterService.maxMs} ms em ${KeyFilterService.calls} teclas · chegaram ≥350 ms: ${KeyFilterService.lateKeys}x" +
+            "   mouse na TV: ${InputBridge.mouseRate}/s (pico ${InputBridge.mouseRateMax}/s)\n   chegada ao serviço (pior): ${KeyFilterService.entryMaxMs} ms${if (KeyFilterService.entryMaxAt != 0L) " (${ago(KeyFilterService.entryMaxAt)})" else ""}" +
+            " · resposta do serviço: até ${KeyFilterService.maxMs} ms em ${KeyFilterService.calls} teclas · chegaram ≥${KeyFilterService.LATE_MS} ms: ${KeyFilterService.lateKeys}x" +
             " · pausas: ${Diag.autoOffCount}x (religou ${Diag.rearms}x) · descartadas (duplicada/atrasada): ${InputBridge.dupes}x · filtro recusado: ${KeyFilterService.applyFails}x" +
             " (Scroll Lock ou ↑ ↓ liga/desliga)\n" +
             "Teclado — eventos recebidos: ${InputBridge.keyEvents}" +

@@ -5,11 +5,19 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 
-/** Converte o teclado e o mouse USB da TV em relatórios HID para o celular. Só roda na thread principal. */
+/**
+ * Converte o teclado e o mouse USB da TV em relatórios HID para o celular.
+ *
+ * v2.16: teclado e mouse têm travas SEPARADAS. Antes as duas partes usavam a mesma trava (@Synchronized no objeto): a thread do serviço de
+ * bloqueio (que precisa responder ao sistema rápido) esperava a thread principal terminar de tratar até 1000 eventos/s do mouse, e se a
+ * principal fosse tirada da CPU com a trava na mão, a resposta da tecla atrasava (o Android não dá prioridade à thread que segura a trava).
+ */
 object InputBridge {
+    private val kbLock = Any()
+    private val msLock = Any()
     private val keys = ArrayList<Int>()
     private var mods = 0
-    private var buttons = 0
+    @Volatile private var buttons = 0
     private var accX = 0f
     private var accY = 0f
     private var accV = 0f
@@ -34,6 +42,11 @@ object InputBridge {
     @Volatile var overflow = 0   // vezes que passou de 6 teclas ao mesmo tempo
     /** Eventos de tecla descartados por serem repetidos ou mais velhos que um que já foi aplicado (o sistema às vezes entrega a mesma tecla pelo serviço e depois pela tela). */
     @Volatile var dupes = 0
+    /** Movimentos de mouse que chegaram ao app por segundo (ritmo real do mouse na TV; 1000 = mouse gamer de 1000 Hz, que sobrecarrega o filtro do sistema). */
+    @Volatile var mouseRate = 0
+    @Volatile var mouseRateMax = 0
+    private var mWinAt = 0L
+    private var mWinN = 0
     /** Quando chegou o último evento de teclado/mouse (para o bloqueio inteligente só religar com tudo parado). */
     @Volatile var lastInputAt = 0L
     private val names = HashMap<Int, String>()
@@ -43,19 +56,19 @@ object InputBridge {
     private val lastA = HashMap<Long, Int>()
     fun resetDiag() {
         deliveryMaxMs = 0; deliveryMaxAt = 0L; deliveryMaxKind = ""; spikes = 0; lastSpikeAt = 0L
-        keyEvents = 0; lastKeyAt = 0L; lastKeyName = ""; unmapped = 0; lastUnmapped = ""; overflow = 0; dupes = 0
+        keyEvents = 0; lastKeyAt = 0L; lastKeyName = ""; unmapped = 0; lastUnmapped = ""; overflow = 0; dupes = 0; mouseRateMax = 0
     }
 
     /** Nada apertado agora (teclas, modificadores e botões do mouse). */
-    @Synchronized fun idle(): Boolean = keys.isEmpty() && mods == 0 && buttons == 0
+    fun idle(): Boolean = buttons == 0 && synchronized(kbLock) { keys.isEmpty() && mods == 0 }
 
     /** Teclas apertadas segundo o estado interno do app (o que ele manda ao celular agora). Só na thread principal. */
-    @Synchronized fun heldText(): String {
+    fun heldText(): String = synchronized(kbLock) {
         val sb = StringBuilder()
         val m = arrayOf("Ctrl", "Shift", "Alt", "Meta", "CtrlD", "ShiftD", "AltD", "MetaD")
         for (i in 0..7) if ((mods and (1 shl i)) != 0) sb.append(m[i]).append(' ')
         for (u in keys) sb.append(names[u] ?: "%02x".format(u)).append(' ')
-        return if (sb.isEmpty()) "nenhuma" else sb.toString().trim()
+        if (sb.isEmpty()) "nenhuma" else sb.toString().trim()
     }
     private fun noteDelivery(eventTime: Long, kind: String) {
         val now = SystemClock.uptimeMillis()
@@ -63,13 +76,15 @@ object InputBridge {
         val d = (now - eventTime).toInt()
         if (d >= 200) { spikes++; lastSpikeAt = now }
         if (d > deliveryMaxMs) { deliveryMaxMs = d; deliveryMaxAt = now; deliveryMaxKind = kind }
+        // o mouse passa pelo MESMO caminho do filtro no sistema da TV: é um sensor de atraso que funciona antes de qualquer tecla (modo inteligente)
+        if (kind == "mouse") KeyFilterService.mouseProbe(d, now)
     }
 
     /** A tecla deste evento está apertada agora? (um "soltar" que chega sem o dispositivo — USB que sumiu — precisa ser aceito.) */
-    @Synchronized fun isHeld(e: KeyEvent): Boolean {
+    fun isHeld(e: KeyEvent): Boolean = synchronized(kbLock) {
         val u = HidKeys.usage(e)
-        if (u == 0) return false
-        return if (u in 0xE0..0xE7) (mods and (1 shl (u - 0xE0))) != 0 else keys.contains(u)
+        if (u == 0) false
+        else if (u in 0xE0..0xE7) (mods and (1 shl (u - 0xE0))) != 0 else keys.contains(u)
     }
 
     fun isKeyboard(e: KeyEvent): Boolean {
@@ -79,7 +94,9 @@ object InputBridge {
     }
 
     // ---------------- teclado ----------------
-    @Synchronized fun key(e: KeyEvent) {
+    fun key(e: KeyEvent) = synchronized(kbLock) { keyLocked(e) }
+
+    private fun keyLocked(e: KeyEvent) {
         noteDelivery(e.eventTime, "tecla")
         if (e.action != KeyEvent.ACTION_DOWN && e.action != KeyEvent.ACTION_UP) return
         val down = e.action == KeyEvent.ACTION_DOWN
@@ -120,10 +137,18 @@ object InputBridge {
 
     // ---------------- mouse ----------------
     /** Ponteiro capturado: o Android entrega só deslocamentos relativos (o cursor some da TV). */
-    @Synchronized fun captured(e: MotionEvent) {
+    fun captured(e: MotionEvent) = synchronized(msLock) { capturedLocked(e) }
+
+    private fun countMove(now: Long) {
+        mWinN++
+        if (now - mWinAt >= 1000L) { mouseRate = mWinN; if (mWinN > mouseRateMax) mouseRateMax = mWinN; mWinN = 0; mWinAt = now }
+    }
+
+    private fun capturedLocked(e: MotionEvent) {
         noteDelivery(e.eventTime, "mouse")
         when (e.actionMasked) {
             MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE -> {
+                countMove(SystemClock.uptimeMillis())
                 var dx = e.x
                 var dy = e.y
                 for (i in 0 until e.historySize) { dx += e.getHistoricalX(i); dy += e.getHistoricalY(i) }
@@ -140,7 +165,9 @@ object InputBridge {
     }
 
     /** Para TVs que não liberam a captura: usa os eixos relativos que o Android informa em todo evento de mouse. */
-    @Synchronized fun softRelative(e: MotionEvent) {
+    fun softRelative(e: MotionEvent) = synchronized(msLock) { softLocked(e) }
+
+    private fun softLocked(e: MotionEvent) {
         when (e.actionMasked) {
             MotionEvent.ACTION_HOVER_MOVE, MotionEvent.ACTION_MOVE -> {
                 for (i in 0 until e.historySize) {
@@ -188,10 +215,8 @@ object InputBridge {
     }
 
     /** Solta todas as teclas e botões no celular (ao parar de controlar, trocar de app ou desconectar). */
-    @Synchronized fun releaseAll() {
-        keys.clear(); mods = 0; buttons = 0
-        accX = 0f; accY = 0f; accV = 0f; accH = 0f
-        sendKeys()
-        sendMouse(0, 0, 0, 0)
+    fun releaseAll() {
+        synchronized(kbLock) { keys.clear(); mods = 0; sendKeys() }
+        synchronized(msLock) { buttons = 0; accX = 0f; accY = 0f; accV = 0f; accH = 0f; sendMouse(0, 0, 0, 0) }
     }
 }

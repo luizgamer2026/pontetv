@@ -43,6 +43,35 @@ class KeyFilterService : AccessibilityService() {
         // que também recebe todo o mouse e desenha a tela. Aqui o serviço ganha uma thread só dele, de prioridade alta.
         private val cbThread = HandlerThread("PonteTV-Key", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
         private var spikeAt = 0L
+        @Volatile private var mouseStreak = 0
+
+        // Limites do bloqueio inteligente (v2.16). A meta é ~30 ms: como o atraso está no sistema da TV (a thread principal do system_server
+        // atende o filtro), o app não consegue acelerá-lo; o que ele garante é PAUSAR o filtro antes de o atraso crescer.
+        const val LATE_MS = 40          // a tecla chegou "atrasada" (conta nas estatísticas, nos dois modos)
+        const val HARD_MS = 120         // inteligente: uma única tecla assim já pausa o filtro
+        const val SOFT_WINDOW_MS = 3000L // inteligente: duas teclas >= LATE_MS dentro desta janela também pausam
+        const val MOUSE_LAG_MS = 80     // inteligente: mouse entregue com mais que isso...
+        const val MOUSE_STREAK = 4      // ...quatro vezes seguidas (ou uma vez com >= 300 ms) pausa o filtro, antes de qualquer tecla atrasar
+
+        /** Pausa o filtro (inteligente). [why] aparece na HUD. Seguro de chamar de qualquer thread: o trabalho pesado roda na thread do filtro. */
+        fun pause(lat: Int, now: Long, why: String) {
+            if (!Diag.smart || Diag.autoOff) return
+            Diag.autoOffMs = lat; Diag.autoOffAt = now; Diag.autoOffWhy = why; Diag.autoOff = true; Diag.autoOffCount++
+            val stable = now - Diag.armedAt > 600_000L
+            Diag.cooldownMs = if (stable || Diag.cooldownMs == 0L) 8_000L else minOf(Diag.cooldownMs * 2, 120_000L)
+            instance?.setFilter(false)
+        }
+
+        /**
+         * O mouse passa pelo mesmo caminho do filtro no sistema da TV que as teclas. A entrega dele é medida a cada movimento, então é um
+         * aviso antecipado: se o caminho engarrafou, o filtro pausa ANTES de a próxima tecla chegar atrasada.
+         */
+        fun mouseProbe(lag: Int, now: Long) {
+            if (!filterOn || !Diag.smart || Diag.autoOff) { mouseStreak = 0; return }
+            if (lag >= MOUSE_LAG_MS) {
+                if (lag >= 300 || ++mouseStreak >= MOUSE_STREAK) { mouseStreak = 0; pause(lag, now, "mouse") }
+            } else mouseStreak = 0
+        }
 
         // serviceInfo (ler/gravar) é chamada síncrona ao system_server: se ele estiver parado, quem chamou fica preso.
         // Por isso o filtro é ligado/desligado numa thread própria, nunca na principal (que precisa atender F8/VOLTAR/F9).
@@ -144,21 +173,16 @@ class KeyFilterService : AccessibilityService() {
     }
 
     /**
-     * Bloqueio inteligente: se a TV demorar para entregar as teclas ao serviço (>= 700 ms, ou duas vezes >= 350 ms em 6 s), o filtro
+     * Bloqueio inteligente: se a TV demorar para entregar as teclas ao serviço (>= HARD_MS, ou duas vezes >= LATE_MS em 3 s), o filtro
      * é pausado na hora e as teclas passam a seguir o caminho normal do Android, em vez de o teclado "morrer".
-     * Ele volta sozinho (maybeRearm) quando tudo está parado; a espera dobra a cada pausa (20 s, 40 s… até 5 min).
+     * Ele volta sozinho (maybeRearm) quando tudo está parado; a espera dobra a cada pausa (8 s, 16 s… até 2 min).
      * No modo FORTE nada é pausado: só conta (HUD).
      */
     private fun watch(lat: Int, now: Long) {
-        if (lat < 350) return
+        if (lat < LATE_MS) return
         lateKeys++
         if (!Diag.smart || Diag.autoOff) return
-        if (lat >= 700 || now - spikeAt < 6000L) {
-            Diag.autoOffMs = lat; Diag.autoOffAt = now; Diag.autoOff = true; Diag.autoOffCount++
-            val stable = now - Diag.armedAt > 600_000L
-            Diag.cooldownMs = if (stable || Diag.cooldownMs == 0L) 20_000L else minOf(Diag.cooldownMs * 2, 300_000L)
-            setFilter(false)
-        } else spikeAt = now
+        if (lat >= HARD_MS || now - spikeAt < SOFT_WINDOW_MS) pause(lat, now, "tecla") else spikeAt = now
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {

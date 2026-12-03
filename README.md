@@ -36,6 +36,21 @@ Módulos: `phone` (Android 10+, pareia e mostra "Teclado e mouse conectados") ·
 * A imagem do celular na TV não faz parte do app (use o espelhamento nativo/cabo, se quiser).
 * Velocidade do mouse: configuração de ponteiro do próprio celular.
 
+## v2.16: menos atraso no bloqueio de teclas (meta: inteligente ~30 ms, forte ~8 ms)
+
+**De onde vem o atraso:** `chegada ao serviço (pior)` é o tempo entre a tecla nascer no USB e o sistema da TV chamar o serviço de bloqueio. Com o filtro ligado,
+*todo* evento (teclado **e** mouse) passa pela thread principal do `system_server` antes de chegar ao app. Numa TV fraca essa fila engarrafa, e isso o app não consegue acelerar.
+O que o app controla: (1) não atrasar a resposta ao sistema e (2) tirar o filtro do caminho **antes** de o atraso crescer.
+
+* **Inteligente (meta ~30 ms):** limites bem menores. Uma tecla com >= 120 ms, ou duas com >= 40 ms em 3 s, pausa o filtro (antes: 700 ms / 350 ms em 6 s).
+  **Aviso antecipado pelo mouse:** o mouse passa pelo mesmo caminho; se ele chegar com >= 80 ms quatro vezes seguidas (ou uma vez com >= 300 ms) o filtro pausa antes de a próxima tecla atrasar.
+  A espera para religar caiu: 8 s, 16 s… até 2 min (antes 20 s… 5 min). A HUD mostra o motivo da pausa: `[tecla]` ou `[mouse]`.
+* **Forte (meta ~8 ms):** continua sem pausar. Nada no app acelera o sistema da TV, então aqui o número depende do mouse: veja `mouse na TV: N/s` na HUD.
+  Se estiver perto de 1000/s, o filtro do sistema trata 1000 eventos por segundo e é isso que engarrafa; coloque o mouse em 125 Hz (botão de taxa/DPI de mouse gamer ou o software dele) e compare.
+* **Travas separadas:** teclado e mouse deixaram de dividir a mesma trava no `InputBridge`. A thread do serviço não espera mais a thread principal terminar o mouse
+  (se a principal fosse tirada da CPU com a trava na mão, a resposta da tecla ao sistema atrasava).
+* **HUD:** `mouse na TV: N/s (pico)`, `chegaram >= 40 ms`, motivo da pausa.
+
 ## v2.15: o teclado não morre com o bloqueio ligado
 
 **Causa achada no código (tecla presa):** com o filtro ligado, se o sistema demora mais de 500 ms para ouvir a resposta do serviço, ele desiste e manda a mesma tecla
