@@ -36,6 +36,22 @@ Módulos: `phone` (Android 10+, pareia e mostra "Teclado e mouse conectados") ·
 * A imagem do celular na TV não faz parte do app (use o espelhamento nativo/cabo, se quiser).
 * Velocidade do mouse: configuração de ponteiro do próprio celular.
 
+## v2.17: travada curta com o bloqueio DESLIGADO
+
+**O que a foto da travada mostrou (bloqueio desligado):** entrega na TV até 132 ms, thread principal parada até 110 ms, envio Bluetooth 2 ms, fila 13 ms, 0 quedas, 0 foco perdido.
+Ou seja: nada que a TV mede passou de ~130 ms. A travada que sobra não está no filtro (ele estava desligado) nem no caminho teclado USB → app → `sendReport`;
+ela acontece depois que o app entrega a tecla ao Bluetooth (o rádio entre TV e celular, ou o próprio celular), ou em algo que o HUD ainda não media. Esta versão corrige o que dava para corrigir no app e mede o que faltava:
+
+* **Fila atrasada não perde mais toque nem clique:** quando o Bluetooth atrasava, o `collapse()` mantinha só o *último* estado do teclado e uma soma do mouse. Um toque rápido (apertar+soltar) ou um clique que caísse dentro da travada **sumia** (parecia a tecla "morrer"). Agora só se juntam movimentos seguidos do mouse com os mesmos botões e relatórios de teclado repetidos; toda mudança de tecla/botão continua na fila, na ordem.
+* **Soluço do USB do mouse não solta mais as teclas do jogo:** antes, qualquer dispositivo de entrada real que sumisse soltava TUDO no celular (inclusive a tecla de andar segurada). Agora sai um teclado = solta as teclas; sai um mouse = solta só os botões.
+* **Soluço do USB do teclado não reinicia o mouse:** a captura do ponteiro só é refeita quando o dispositivo que entrou/saiu tem mouse (antes refazia por qualquer interface, e o mouse parava ~0,5 s).
+* **Inteligente desiste depois de 2 pausas:** cada religada do filtro era uma nova chance de travar. Agora, depois de 2 pausas na sessão o filtro fica pausado (a HUD diz `DESISTIU de religar sozinho`). F8 (soltar e pegar) ou Scroll Lock (desligar e ligar) começam do zero.
+* **HUD nova:**
+  * `pior intervalo entre envios: X ms (há Ns)`: com o keepalive ligado a thread de envio sai a cada ~40 ms. Se aparecer >= 150 ms junto da travada, a TV parou a thread (CPU/Binder) e o problema é da TV; se ficar perto de 40 ms, a TV não parou e a travada é do rádio Bluetooth ou do celular.
+  * `recusadas pelo Bluetooth: teclado Nx, mouse Mx`: o mouse também é contado agora (antes só o teclado).
+
+**Como testar:** jogue com o bloqueio desligado, tire a foto logo depois da travada e olhe `pior intervalo entre envios`.
+
 ## v2.16: menos atraso no bloqueio de teclas (meta: inteligente ~30 ms, forte ~8 ms)
 
 **De onde vem o atraso:** `chegada ao serviço (pior)` é o tempo entre a tecla nascer no USB e o sistema da TV chamar o serviço de bloqueio. Com o filtro ligado,

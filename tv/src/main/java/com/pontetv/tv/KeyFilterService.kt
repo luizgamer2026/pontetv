@@ -51,6 +51,7 @@ class KeyFilterService : AccessibilityService() {
         const val HARD_MS = 120         // inteligente: uma única tecla assim já pausa o filtro
         const val SOFT_WINDOW_MS = 3000L // inteligente: duas teclas >= LATE_MS dentro desta janela também pausam
         const val MOUSE_LAG_MS = 80     // inteligente: mouse entregue com mais que isso...
+        const val MAX_PAUSES = 2         // inteligente: depois de tantas pausas nesta sessão, desiste de religar sozinho (cada religada é uma nova chance de travar)
         const val MOUSE_STREAK = 4      // ...quatro vezes seguidas (ou uma vez com >= 300 ms) pausa o filtro, antes de qualquer tecla atrasar
 
         /** Pausa o filtro (inteligente). [why] aparece na HUD. Seguro de chamar de qualquer thread: o trabalho pesado roda na thread do filtro. */
@@ -109,6 +110,7 @@ class KeyFilterService : AccessibilityService() {
         /** Bloqueio inteligente: depois da pausa, religa o filtro quando nada está apertado e o teclado/mouse pararam por um instante. */
         fun maybeRearm(now: Long) {
             if (!Diag.autoOff || !Diag.smart || !InputBridge.capturing) return
+            if (Diag.autoOffCount >= MAX_PAUSES) return
             if (now - Diag.autoOffAt < Diag.cooldownMs) return
             if (now - InputBridge.lastInputAt < 800L || !InputBridge.idle()) return
             Diag.autoOff = false

@@ -74,7 +74,7 @@ class TvActivity : Activity(), HidLink.Listener, InputWatcher.Listener {
         Diag.mode = prefs.filterMode.coerceIn(0, 2)
         HidLink.init(this)
         build()
-        InputWatcher.onTopology = { scheduleRecapture() }
+        InputWatcher.onTopology = { mouse -> if (mouse) scheduleRecapture() }
         InputWatcher.start(this)
         requestBtPermissions()
     }
@@ -383,7 +383,7 @@ class TvActivity : Activity(), HidLink.Listener, InputWatcher.Listener {
         prefs.filterMode = m
         if (m != 0) {
             prefs.lastOnMode = m
-            Diag.autoOff = false; Diag.cooldownMs = 0L; Diag.armedAt = SystemClock.uptimeMillis()
+            Diag.autoOff = false; Diag.autoOffCount = 0; Diag.cooldownMs = 0L; Diag.armedAt = SystemClock.uptimeMillis()
             if (KeyFilterService.instance == null) A11yEnabler.enableAsync(this) { main.postDelayed({ update() }, 1000) }
         }
         KeyFilterService.refresh()
@@ -419,7 +419,7 @@ class TvActivity : Activity(), HidLink.Listener, InputWatcher.Listener {
         InputBridge.capturing = true
         boostMain()
         // a cada vez que o teclado é pego, o bloqueio começa do zero (sem pausa, sem espera) e com o modo que o usuário deixou salvo
-        Diag.autoOff = false; Diag.cooldownMs = 0L; Diag.armedAt = SystemClock.uptimeMillis()
+        Diag.autoOff = false; Diag.autoOffCount = 0; Diag.cooldownMs = 0L; Diag.armedAt = SystemClock.uptimeMillis()
         Diag.start(this)
         if (Diag.filterEnabled && KeyFilterService.instance == null) A11yEnabler.enableAsync(this) // serviço fora do ar: liga (a conferência de 1 s religa de vez se precisar)
         KeyFilterService.refresh()
@@ -506,12 +506,13 @@ class TvActivity : Activity(), HidLink.Listener, InputWatcher.Listener {
         val filt = when {
             !Diag.filterEnabled -> "DESLIGADO (F1…F12/Esc também agem na TV; Scroll Lock liga)"
             svc == null -> "serviço de acessibilidade não está rodando (sem bloqueio); tentando religar…"
+            Diag.autoOff && Diag.autoOffCount >= KeyFilterService.MAX_PAUSES -> "PAUSADO ($modeName): a TV atrasou ${Diag.autoOffMs} ms [${Diag.autoOffWhy}] (${ago(Diag.autoOffAt)}); DESISTIU de religar sozinho (${Diag.autoOffCount} pausas). F8 solta e pega de novo, ou Scroll Lock desliga e liga, para tentar outra vez"
             Diag.autoOff -> "PAUSADO ($modeName): a TV atrasou ${Diag.autoOffMs} ms [${Diag.autoOffWhy}] (${ago(Diag.autoOffAt)}); volta sozinho com tudo parado (espera ${Diag.cooldownMs / 1000}s)"
             KeyFilterService.filterOn -> "LIGADO ($modeName)"
             else -> "ligando… ($modeName)"
         }
         val stack = Diag.worstStack.let { if (it.length > 190) it.take(190) + "…" else it }
-        val t = "Bluetooth: ${HidLink.statRate} envios/s · envio mais lento ${HidLink.statWorstMs} ms\n" +
+        val t = "Bluetooth: ${HidLink.statRate} envios/s · envio mais lento ${HidLink.statWorstMs} ms · pior intervalo entre envios ${HidLink.statGapMax} ms${if (HidLink.statGapAt != 0L) " (${ago(HidLink.statGapAt)})" else ""}\n" +
             "Travadas — fila: ${HidLink.statLagMax} ms · envio: ${HidLink.statStallMax} ms · quedas do link: ${HidLink.linkDrops} · " +
             "foco perdido: ${focusLost}x${if (focusLost > 0) " (última ${focusLastMs} ms)" else ""}\n" +
             "Na TV — entrega das teclas/mouse (pior): ${InputBridge.deliveryMaxMs} ms" +
@@ -533,7 +534,7 @@ class TvActivity : Activity(), HidLink.Listener, InputWatcher.Listener {
             (if (InputBridge.lastKeyAt != 0L) " (última ${InputBridge.lastKeyName}, ${ago(InputBridge.lastKeyAt)})" else "") +
             " · apertadas agora (app): ${InputBridge.heldText()}" +
             " · sem mapeamento: ${InputBridge.unmapped}x${if (InputBridge.unmapped > 0) " (${InputBridge.lastUnmapped})" else ""}" +
-            " · passou de 6 teclas: ${InputBridge.overflow}x · recusadas pelo Bluetooth: ${HidLink.kbFail}x\n" +
+            " · passou de 6 teclas: ${InputBridge.overflow}x · recusadas pelo Bluetooth: teclado ${HidLink.kbFail}x, mouse ${HidLink.msFail}x\n" +
             "Entrada na TV agora: ${InputWatcher.present.ifEmpty { "nenhuma" }}" +
             (InputWatcher.recent().let { ev -> if (ev.isEmpty()) "" else "\nÚltimos: " + ev.joinToString(" · ") { "${it.second} (${ago(it.first)})" } }) + "\n" +
             "Há quanto tempo — envio travado: ${ago(HidLink.lastStallAt)}${if (HidLink.lastStallAt != 0L) " (${HidLink.lastStallMs} ms)" else ""}" +

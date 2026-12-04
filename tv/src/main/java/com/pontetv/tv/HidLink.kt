@@ -70,6 +70,12 @@ object HidLink {
     private const val REFRESH_NS = 250_000_000L
     /** Relatórios de teclado que o Bluetooth recusou mesmo depois das 5 tentativas (a tecla não chegou ao celular). */
     @Volatile var kbFail = 0
+    /** Relatórios de mouse que o Bluetooth recusou (movimento ou botão). Se isto sobe junto com a travada, o Bluetooth da TV engasgou. */
+    @Volatile var msFail = 0
+    /** Pior intervalo entre dois envios seguidos com o controle ativo e o keepalive ligado (normal ~40 ms). Alto = a thread de envio ficou parada (CPU/Binder da TV). */
+    @Volatile var statGapMax = 0
+    @Volatile var statGapAt = 0L
+    private var lastSendT = 0L   // só a thread de envio mexe
     @Volatile private var lastKb = ByteArray(HidDescriptor.KEYBOARD_SIZE)
     private var lastKbSent = 0L   // só a thread de envio mexe
     private var sentButtons = 0   // idem
@@ -114,7 +120,7 @@ object HidLink {
     /** O celular pediu protocolo BOOT (relatórios sem ID e mouse de 3 bytes): o envio se adapta até ele voltar ao modo normal. */
     @Volatile var bootProtocol = false
     private var worker: Thread? = null
-    fun resetStats() { kbFail = 0; statLagMax = 0; statStallMax = 0; statCollapsed = 0; lastStallAt = 0L; lastStallMs = 0; lastDropAt = 0L }
+    fun resetStats() { kbFail = 0; msFail = 0; statGapMax = 0; statGapAt = 0L; statLagMax = 0; statStallMax = 0; statCollapsed = 0; lastStallAt = 0L; lastStallMs = 0; lastDropAt = 0L }
 
     private var userDisc = false
     private var retry = 0
@@ -459,31 +465,25 @@ object HidLink {
         return d[1].toInt() != 0 || d[2].toInt() != 0 || d[3].toInt() != 0 || d[4].toInt() != 0
     }
 
-    /** Chamado com a trava: troca a fila atrasada pelo estado mais recente (última tecla/estado do teclado + soma do movimento do mouse). */
+    /**
+     * Chamado com a trava: encurta a fila atrasada SEM perder nada que mude o estado e SEM mudar a ordem (v2.17).
+     * Antes ela ficava só com o último estado do teclado e uma soma do mouse: um toque rápido de tecla (apertar+soltar) ou um clique
+     * que caísse dentro da travada sumia por completo. Agora só se juntam movimentos seguidos de mouse com os mesmos botões
+     * e se descartam relatórios de teclado repetidos; toda mudança de tecla e de botão continua na fila, na ordem.
+     */
     private fun collapse() {
-        var kb: Report? = null
-        var btn = -1
-        var sx = 0; var sy = 0; var sv = 0; var sh = 0
-        var n = 0
+        val out = java.util.ArrayDeque<Report>()
+        val n = queue.size
         for (r in queue) {
-            n++
-            if (r.id == HidDescriptor.ID_KEYBOARD) kb = r
-            else if (r.id == HidDescriptor.ID_MOUSE && r.data.size == HidDescriptor.MOUSE_SIZE) {
-                btn = r.data[0].toInt()
-                sx += r.data[1]; sy += r.data[2]; sv += r.data[3]; sh += r.data[4]
+            val last = out.peekLast()
+            if (last != null && last.id == r.id) {
+                if (r.id == HidDescriptor.ID_KEYBOARD && last.data.contentEquals(r.data)) continue
+                if (r.id == HidDescriptor.ID_MOUSE && merge(last.data, r.data)) continue
             }
+            out.addLast(r)
         }
         queue.clear()
-        if (kb != null) queue.addLast(Report(kb.id, kb.data))
-        if (btn >= 0) {
-            var k = 0
-            do {
-                val cx = sx.coerceIn(-127, 127); val cy = sy.coerceIn(-127, 127)
-                val cv = sv.coerceIn(-127, 127); val ch = sh.coerceIn(-127, 127)
-                queue.addLast(Report(HidDescriptor.ID_MOUSE, byteArrayOf(btn.toByte(), cx.toByte(), cy.toByte(), cv.toByte(), ch.toByte())))
-                sx -= cx; sy -= cy; sv -= cv; sh -= ch
-            } while (++k < 6 && (sx != 0 || sy != 0 || sv != 0 || sh != 0))
-        }
+        queue.addAll(out)
         statCollapsed += n - queue.size
     }
 
@@ -545,7 +545,7 @@ object HidLink {
             val sdata = if (boot && r.id == HidDescriptor.ID_MOUSE) r.data.copyOf(3) else r.data
             val ok = try { h?.sendReport(d, sid, sdata) == true } catch (_: Exception) { false }
             if (ok || !important || ++tries >= 5 || host == null) {
-                if (!ok && r.id == HidDescriptor.ID_KEYBOARD) kbFail++
+                if (!ok) { if (r.id == HidDescriptor.ID_KEYBOARD) kbFail++ else if (r.id == HidDescriptor.ID_MOUSE) msFail++ }
                 return
             }
             try { Thread.sleep(3) } catch (_: InterruptedException) { return }
@@ -564,8 +564,16 @@ object HidLink {
                 val h = hid
                 val d = host
                 val ble = bleMode
-                if (d == null || (!ble && h == null)) { clearQueue(); continue }
+                if (d == null || (!ble && h == null)) { clearQueue(); lastSendT = 0L; continue }
                 val t0 = System.nanoTime()
+                // vigia da própria thread de envio: com o keepalive ligado ela deveria enviar a cada ~40 ms; um intervalo grande = a thread ficou parada
+                if (InputBridge.capturing && keepAliveOn && !ble) {
+                    if (lastSendT != 0L) {
+                        val gap = ((t0 - lastSendT) / 1_000_000L).toInt()
+                        if (gap > statGapMax) { statGapMax = gap; statGapAt = SystemClock.uptimeMillis() }
+                    }
+                    lastSendT = t0
+                } else lastSendT = 0L
                 if (r.id == HidDescriptor.ID_KEYBOARD) lastKbSent = t0
                 val lagMs = ((t0 - r.t) / 1_000_000L).toInt()
                 if (lagMs > statLagMax) statLagMax = lagMs

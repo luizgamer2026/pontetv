@@ -215,8 +215,11 @@ object InputBridge {
     }
 
     /** Solta todas as teclas e botões no celular (ao parar de controlar, trocar de app ou desconectar). */
-    fun releaseAll() {
-        synchronized(kbLock) { keys.clear(); mods = 0; sendKeys() }
-        synchronized(msLock) { buttons = 0; accX = 0f; accY = 0f; accV = 0f; accH = 0f; sendMouse(0, 0, 0, 0) }
-    }
+    fun releaseAll() { releaseKeys(); releaseMouse() }
+
+    /** Só o teclado (v2.17: um soluço do USB do mouse não solta mais as teclas que estão apertadas no jogo). */
+    fun releaseKeys() { synchronized(kbLock) { keys.clear(); mods = 0; sendKeys() } }
+
+    /** Só o mouse (botões e movimento acumulado). */
+    fun releaseMouse() { synchronized(msLock) { buttons = 0; accX = 0f; accY = 0f; accV = 0f; accH = 0f; sendMouse(0, 0, 0, 0) } }
 }
